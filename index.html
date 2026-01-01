@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Zeabur 局域网互联</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { 
+            font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+            background: #f0f2f5;
+            padding: 20px;
+        }
+        .container {
+            max-width: 500px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 12px;
+            padding: 20px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.08);
+        }
+        h1 {
+            font-size: 20px;
+            color: #1677ff;
+            margin-bottom: 20px;
+            text-align: center;
+        }
+        .status {
+            padding: 10px;
+            border-radius: 8px;
+            background: #e8f4ff;
+            color: #1677ff;
+            font-size: 14px;
+            margin-bottom: 15px;
+            text-align: center;
+        }
+        .device-list {
+            margin: 15px 0;
+            max-height: 150px;
+            overflow-y: auto;
+            border: 1px solid #eee;
+            border-radius: 8px;
+            padding: 10px;
+        }
+        .device-item {
+            padding: 8px;
+            border-bottom: 1px solid #f5f5f5;
+            font-size: 14px;
+        }
+        .device-item:last-child { border-bottom: none; }
+        .msg-input {
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            margin: 10px 0;
+            font-size: 16px;
+            resize: none;
+            height: 80px;
+        }
+        .btn {
+            width: 100%;
+            padding: 14px;
+            background: #1677ff;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            cursor: pointer;
+            touch-action: manipulation;
+        }
+        .btn:active { background: #0958d9; }
+        .msg-box {
+            margin-top: 20px;
+            border-top: 1px solid #eee;
+            padding-top: 15px;
+        }
+        .msg-item {
+            margin: 8px 0;
+            padding: 8px 12px;
+            border-radius: 6px;
+            max-width: 80%;
+        }
+        .msg-self {
+            background: #1677ff;
+            color: white;
+            margin-left: auto;
+        }
+        .msg-other {
+            background: #f5f5f5;
+            color: #333;
+            margin-right: auto;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>📡 跨网设备互联（Zeabur 部署）</h1>
+        <div class="status" id="status">正在连接服务器...</div>
+        
+        <div>
+            <h3 style="font-size: 16px; margin: 10px 0;">在线设备：</h3>
+            <div class="device-list" id="deviceList">暂无设备</div>
+        </div>
+
+        <div class="msg-box">
+            <h3 style="font-size: 16px; margin: 10px 0;">聊天消息：</h3>
+            <div id="msgContainer" style="max-height: 200px; overflow-y: auto; margin-bottom: 10px;"></div>
+            <textarea class="msg-input" id="msgInput" placeholder="输入消息发送给所有在线设备..."></textarea>
+            <button class="btn" id="sendBtn">发送消息</button>
+        </div>
+    </div>
+
+    <script>
+        // 全局变量
+        const statusEl = document.getElementById('status');
+        const deviceListEl = document.getElementById('deviceList');
+        const msgContainerEl = document.getElementById('msgContainer');
+        const msgInputEl = document.getElementById('msgInput');
+        const sendBtnEl = document.getElementById('sendBtn');
+        
+        // 设备ID（随机生成）
+        const deviceId = 'device_' + Math.random().toString(36).substr(2, 8);
+        // 存储在线设备
+        const onlineDevices = new Set();
+        onlineDevices.add(deviceId);
+
+        // WebSocket 连接（替换为 Zeabur 分配的域名）
+        let ws;
+        // 开发环境：ws://localhost:3000，部署后替换为 Zeabur 域名
+        const WS_URL = location.protocol === 'https:' 
+            ? `wss://${location.host}` 
+            : `ws://${location.host}`;
+
+        // 初始化 WebSocket 连接
+        function initWebSocket() {
+            try {
+                ws = new WebSocket(WS_URL);
+
+                // 连接成功
+                ws.onopen = () => {
+                    statusEl.textContent = '✅ 已连接服务器，在线状态';
+                    // 发送上线消息
+                    sendWsMsg({ type: 'online', deviceId });
+                };
+
+                // 接收消息
+                ws.onmessage = (e) => {
+                    const msg = JSON.parse(e.data);
+                    handleWsMsg(msg);
+                };
+
+                // 连接关闭
+                ws.onclose = () => {
+                    statusEl.textContent = '❌ 连接断开，正在重连...';
+                    onlineDevices.clear();
+                    onlineDevices.add(deviceId);
+                    updateDeviceList();
+                    // 自动重连
+                    setTimeout(initWebSocket, 3000);
+                };
+
+                // 连接错误
+                ws.onerror = (err) => {
+                    statusEl.textContent = `❌ 连接错误：${err.message}`;
+                    console.error('WebSocket error:', err);
+                };
+
+            } catch (err) {
+                statusEl.textContent = `初始化失败：${err.message}`;
+                console.error('WebSocket init error:', err);
+            }
+        }
+
+        // 发送 WebSocket 消息
+        function sendWsMsg(msg) {
+            if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify(msg));
+            }
+        }
+
+        // 处理 WebSocket 消息
+        function handleWsMsg(msg) {
+            switch (msg.type) {
+                case 'online':
+                    // 其他设备上线
+                    if (!onlineDevices.has(msg.deviceId)) {
+                        onlineDevices.add(msg.deviceId);
+                        updateDeviceList();
+                        // 发送确认消息
+                        sendWsMsg({ type: 'confirm', deviceId, target: msg.deviceId });
+                        addMsgToContainer(`📱 设备 ${msg.deviceId} 上线了`, 'system');
+                    }
+                    break;
+                case 'confirm':
+                    // 收到上线确认
+                    if (msg.target === deviceId && !onlineDevices.has(msg.deviceId)) {
+                        onlineDevices.add(msg.deviceId);
+                        updateDeviceList();
+                    }
+                    break;
+                case 'offline':
+                    // 设备下线
+                    if (onlineDevices.has(msg.deviceId)) {
+                        onlineDevices.delete(msg.deviceId);
+                        updateDeviceList();
+                        addMsgToContainer(`📱 设备 ${msg.deviceId} 下线了`, 'system');
+                    }
+                    break;
+                case 'message':
+                    // 聊天消息
+                    if (msg.senderId !== deviceId) {
+                        addMsgToContainer(msg.content, 'other', msg.senderId);
+                    }
+                    break;
+            }
+        }
+
+        // 更新设备列表
+        function updateDeviceList() {
+            deviceListEl.innerHTML = '';
+            onlineDevices.forEach(id => {
+                const item = document.createElement('div');
+                item.className = 'device-item';
+                item.textContent = id === deviceId ? `${id}（本机）` : id;
+                deviceListEl.appendChild(item);
+            });
+        }
+
+        // 添加消息到容器
+        function addMsgToContainer(content, type, senderId = '') {
+            const msgItem = document.createElement('div');
+            if (type === 'system') {
+                msgItem.style.textAlign = 'center';
+                msgItem.style.fontSize = '12px';
+                msgItem.style.color = '#999';
+                msgItem.textContent = content;
+            } else {
+                msgItem.className = `msg-item msg-${type}`;
+                msgItem.textContent = type === 'other' ? `[${senderId}]：${content}` : content;
+            }
+            msgContainerEl.appendChild(msgItem);
+            // 滚动到底部
+            msgContainerEl.scrollTop = msgContainerEl.scrollHeight;
+        }
+
+        // 发送聊天消息
+        function sendMsg() {
+            const content = msgInputEl.value.trim();
+            if (!content) return;
+            
+            // 发送消息到服务器
+            sendWsMsg({
+                type: 'message',
+                senderId: deviceId,
+                content
+            });
+            
+            // 显示自己的消息
+            addMsgToContainer(content, 'self');
+            // 清空输入框
+            msgInputEl.value = '';
+        }
+
+        // 绑定事件
+        sendBtnEl.addEventListener('click', sendMsg);
+        msgInputEl.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMsg();
+            }
+        });
+
+        // 页面关闭时发送下线消息
+        window.addEventListener('beforeunload', () => {
+            sendWsMsg({ type: 'offline', deviceId });
+        });
+
+        // 初始化
+        window.addEventListener('load', () => {
+            initWebSocket();
+            updateDeviceList();
+        });
+    </script>
+</body>
+</html>
